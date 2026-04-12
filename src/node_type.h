@@ -1,0 +1,25 @@
+#ifndef NODE_TYPE_H
+#define NODE_TYPE_H
+
+enum class NodeType : int {
+  TENSOR,
+  ONES,
+  ADD,
+  SUBTRACT,
+  MULTIPLY,
+  DIVIDE,
+  POW,
+  RELU,
+  BINARILIZE,
+  EXP,
+  MATMUL,
+  MATMUL_RELU,
+  INDEX,
+  RESHAPE,
+  TRANSPOSE,
+  NEG,
+  RECIPROCAL,
+  ELEMENTWISE_MULT,
+};
+
+#endif

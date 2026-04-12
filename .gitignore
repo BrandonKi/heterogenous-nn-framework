@@ -1,0 +1,16 @@
+*.so
+*.o
+*.a
+
+dist/
+*.egg-info/
+.eggs/
+__pycache__/
+*.pyc
+CMakeCache.txt
+CMakeFiles/
+
+build/
+_skbuild/
+build_*/
+

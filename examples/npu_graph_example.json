@@ -1,0 +1,20 @@
+{
+  "schema": "ml_proj.npu_graph",
+  "version": 1,
+  "note": "Logical graph from npu_mlp_infer (same as connect() wiring). Graphtoy does not report physical AIE tile coordinates; placement in the visualizer is auto layout. GtStreamTransferKernel nodes inserted by connect() are omitted.",
+  "mode": "split",
+  "dims": { "n_in": 4, "n_h1": 3, "n_out": 2 },
+  "nodes": [
+    { "id": "src", "role": "host", "label": "GtMemStreamSource<double>", "detail": "flattened input; 4 doubles per sample" },
+    { "id": "lin1", "role": "kernel", "label": "Linear1Kernel", "detail": "x W1 + b1 → 3 channels" },
+    { "id": "relu", "role": "kernel", "label": "ReluKernel", "detail": "ReLU per channel" },
+    { "id": "lin2", "role": "kernel", "label": "Linear2Kernel", "detail": "h W2 + b2 → 2 logits" },
+    { "id": "snk", "role": "host", "label": "GtMemStreamSink<double>", "detail": "flattened output" }
+  ],
+  "edges": [
+    { "from": "src", "to": "lin1", "label": "FIFO<double> depth 64" },
+    { "from": "lin1", "to": "relu", "label": "n_h1 doubles / sample" },
+    { "from": "relu", "to": "lin2", "label": "n_h1 doubles / sample" },
+    { "from": "lin2", "to": "snk", "label": "n_out doubles / sample" }
+  ]
+}

@@ -1,0 +1,640 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>NPU MLP inference — tile &amp; stream map</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,600;1,9..40,400&family=Syne:wght@500;700&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #0e1114;
+      --panel: #161b21;
+      --grid-line: rgba(200, 210, 225, 0.1);
+      --tile-idle: #1c232d;
+      --tile-edge: rgba(255, 255, 255, 0.06);
+      --accent: #3dd6c7;
+      --stream: #7eb8da;
+      --text: #e8edf4;
+      --muted: #8b98a8;
+    }
+    * { box-sizing: border-box; }
+    html {
+      height: 100%;
+      overflow: hidden;
+      overscroll-behavior: none;
+    }
+    body {
+      margin: 0;
+      height: 100%;
+      overflow: hidden;
+      overscroll-behavior: none;
+      font-family: "DM Sans", system-ui, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      background-image:
+        radial-gradient(ellipse 120% 80% at 10% -20%, rgba(61, 214, 199, 0.07), transparent 50%),
+        radial-gradient(ellipse 80% 60% at 100% 100%, rgba(196, 165, 116, 0.05), transparent 45%);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+    }
+    .toolbar {
+      flex: 0 0 auto;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.6rem 1rem;
+      padding: 0.65rem 1rem;
+      max-width: 960px;
+      margin: 0 auto;
+      width: 100%;
+    }
+    h1 {
+      font-family: "Syne", sans-serif;
+      font-weight: 700;
+      font-size: 1.05rem;
+      letter-spacing: -0.02em;
+      margin: 0;
+      margin-right: 0.5rem;
+    }
+    .toolbar label { display: inline-flex; align-items: center; gap: 0.35rem; cursor: pointer; font-size: 0.82rem; color: var(--muted); }
+    .toolbar input[type="radio"] { accent-color: var(--accent); }
+    .toolbar input[type="file"] { max-width: 180px; font-size: 0.72rem; vertical-align: middle; }
+    .toolbar .btns { display: inline-flex; gap: 0.35rem; flex-wrap: wrap; }
+    .toolbar button {
+      font-family: inherit;
+      font-size: 0.75rem;
+      padding: 0.3rem 0.55rem;
+      border-radius: 6px;
+      border: 1px solid rgba(255,255,255,0.12);
+      background: #222a33;
+      color: var(--text);
+      cursor: pointer;
+    }
+    .toolbar button:hover { border-color: var(--accent); color: var(--accent); }
+    .toolbar .status { font-size: 0.78rem; color: var(--muted); flex: 1 1 120px; min-width: 0; }
+    .stage {
+      flex: 1 1 auto;
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      padding: 0 1rem 0.75rem;
+      max-width: 960px;
+      margin: 0 auto;
+      width: 100%;
+    }
+    .diagram-wrap {
+      flex: 1 1 auto;
+      min-height: 200px;
+      background: var(--panel);
+      border-radius: 12px;
+      border: 1px solid rgba(255, 255, 255, 0.06);
+      overflow: hidden;
+      box-shadow: 0 16px 40px rgba(0, 0, 0, 0.35);
+      touch-action: none;
+    }
+    svg.diagram-svg {
+      display: block;
+      width: 100%;
+      height: 100%;
+      cursor: grab;
+    }
+    svg.diagram-svg:active { cursor: grabbing; }
+    .grid-substrate { fill: #0d1015; }
+    .tile-idle { fill: var(--tile-idle); stroke: var(--tile-edge); stroke-width: 1; }
+    .tile-active { fill: #1a252e; stroke: var(--accent); stroke-width: 1.75; }
+    .tile-host { fill: #252018; stroke: rgba(196, 165, 116, 0.48); stroke-width: 1.35; }
+    .queue-channel {
+      fill: rgba(126, 184, 218, 0.14);
+      stroke: rgba(126, 184, 218, 0.35);
+      stroke-width: 1;
+    }
+    .kernel-text { fill: var(--text); font-size: 8.5px; font-weight: 600; font-family: "DM Sans", sans-serif; }
+    .kernel-sub { fill: var(--muted); font-size: 7px; font-family: "DM Sans", sans-serif; }
+    /* Labels inside tiles (foreignObject) — avoids overlap with neighbors */
+    .tile-fo-wrap {
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      align-items: center;
+      padding: 3px 2px;
+      box-sizing: border-box;
+      overflow: hidden;
+      text-align: center;
+      pointer-events: none;
+    }
+    .tile-fo-title {
+      font-family: "DM Sans", system-ui, sans-serif;
+      font-size: 7px;
+      font-weight: 600;
+      line-height: 1.15;
+      color: #e8edf4;
+      word-break: break-word;
+      overflow-wrap: anywhere;
+      max-height: 78%;
+      overflow: hidden;
+    }
+    .tile-fo-detail {
+      font-family: "DM Sans", system-ui, sans-serif;
+      font-size: 6px;
+      line-height: 1.15;
+      color: #b8c5d4;
+      margin-top: 2px;
+      word-break: break-word;
+      overflow-wrap: anywhere;
+      flex-shrink: 0;
+      max-height: 40%;
+      overflow: hidden;
+    }
+    .tile-fo-wrap--kernel .tile-fo-title {
+      font-size: 6.25px;
+    }
+    .tile-fo-wrap--kernel .tile-fo-detail {
+      font-size: 5.25px;
+    }
+    .region-label { fill: var(--muted); font-size: 9px; font-family: "Syne", sans-serif; letter-spacing: 0.12em; text-transform: uppercase; }
+    .stream-path { fill: none; stroke: var(--stream); stroke-width: 1.8; marker-end: url(#arrow); }
+    .stream-label { fill: var(--stream); font-size: 5.5px; font-family: ui-monospace, monospace; opacity: 0.92; }
+    code { color: var(--accent); }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <h1>NPU graph</h1>
+    <label><input type="radio" name="src" value="preset-fused" checked /> Fused</label>
+    <label><input type="radio" name="src" value="preset-split" /> Split</label>
+    <label><input type="radio" name="src" value="file" /> JSON</label>
+    <input type="file" id="jsonFile" accept=".json,application/json" disabled title="Load ml_proj.npu_graph JSON" />
+    <span class="btns">
+      <button type="button" id="btnFit">Fit</button>
+      <button type="button" id="btn100">1:1</button>
+      <button type="button" id="btnResetPan">Center</button>
+    </span>
+    <span class="status" id="status"></span>
+  </div>
+  <div class="stage">
+    <div
+      class="diagram-wrap"
+      id="diagramWrap"
+    >
+      <svg id="diagram" class="diagram-svg" viewBox="0 0 1000 600" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Graph canvas">
+        <defs>
+          <marker id="arrow" markerWidth="10" markerHeight="10" refX="9" refY="3" orient="auto">
+            <path d="M0,0 L10,3 L0,6 z" fill="var(--stream)" />
+          </marker>
+        </defs>
+        <g id="viewport"></g>
+      </svg>
+    </div>
+  </div>
+  <script>
+(function () {
+  /**
+   * Full grid: GRID_COLS × GRID_ROWS slots. Each slot is SLOT×SLOT px.
+   * Tiles (idle + active) are inset by GUTTER so visible channels separate neighbors — streams/queues run in those gaps.
+   */
+  const GRID_COLS = 18;
+  const GRID_ROWS = 10;
+  const SLOT = 54;
+  /** Visible gap between adjacent tile faces (FIFO / stream lanes). */
+  const GUTTER = 12;
+  const TILE = SLOT - GUTTER;
+  const OFFX = 56;
+  const OFFY = 80;
+  const FOOTER_PAD = 48;
+  /** One kernel column, one dedicated queue lane column, between pipeline stages. */
+  const COL_STEP = 2;
+  const ROW_STEP = 2;
+
+  /** Default canvas; renderFromSpec may widen/tall for long feedforward chains. */
+  let worldW = OFFX + GRID_COLS * SLOT + 48;
+  let worldH = OFFY + GRID_ROWS * SLOT + FOOTER_PAD;
+
+  const VIEW_W = 1000;
+  const VIEW_H = 600;
+
+  const diagramWrap = document.getElementById("diagramWrap");
+  const svg = document.getElementById("diagram");
+  const viewport = document.getElementById("viewport");
+  const statusEl = document.getElementById("status");
+  const jsonFile = document.getElementById("jsonFile");
+
+  let panX = 0;
+  let panY = 0;
+  let zoom = 1;
+  let drag = null;
+
+  const PRESET_FUSED = {
+    schema: "ml_proj.npu_graph",
+    version: 1,
+    mode: "fused",
+    dims: { n_in: 4, n_h1: 3, n_out: 2 },
+    nodes: [
+      { id: "src", role: "host", label: "GtMemStreamSource<double>", detail: "host → graph" },
+      { id: "fused", role: "kernel", label: "Mlp2V1FusedKernel", detail: "ReLU(xW1+b1); W2h+b2" },
+      { id: "snk", role: "host", label: "GtMemStreamSink<double>", detail: "graph → host" }
+    ],
+    edges: [
+      { from: "src", to: "fused", label: "FIFO<double> depth 64" },
+      { from: "fused", to: "snk", label: "FIFO<double> depth 64" }
+    ]
+  };
+
+  const PRESET_SPLIT = {
+    schema: "ml_proj.npu_graph",
+    version: 1,
+    mode: "split",
+    dims: { n_in: 4, n_h1: 3, n_out: 2 },
+    nodes: [
+      { id: "src", role: "host", label: "GtMemStreamSource<double>", detail: "flattened input" },
+      { id: "lin1", role: "kernel", label: "Linear1Kernel", detail: "x·W1 + b1" },
+      { id: "relu", role: "kernel", label: "ReluKernel", detail: "ReLU" },
+      { id: "lin2", role: "kernel", label: "Linear2Kernel", detail: "h·W2 + b2" },
+      { id: "snk", role: "host", label: "GtMemStreamSink<double>", detail: "logits" }
+    ],
+    edges: [
+      { from: "src", to: "lin1", label: "FIFO<double> depth 64" },
+      { from: "lin1", to: "relu", label: "n_h1 doubles" },
+      { from: "relu", to: "lin2", label: "n_h1 doubles" },
+      { from: "lin2", to: "snk", label: "n_out doubles" }
+    ]
+  };
+
+  function escapeXml(s) {
+    return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
+  }
+
+  /** Readable on long pipelines: "FIFO<double> depth 64; 24 doubles / sample" → "d64·24w" */
+  function shortStreamLabel(raw) {
+    if (!raw) return "";
+    const depth = (String(raw).match(/\bdepth\s+(\d+)/i) || [])[1];
+    const width = (String(raw).match(/(\d+)\s+doubles/i) || [])[1];
+    if (depth && width) return "d" + depth + "·" + width + "w";
+    if (depth) return "d" + depth;
+    const t = String(raw).trim();
+    if (t.length <= 14) return t;
+    return t.slice(0, 12) + "…";
+  }
+
+  function computeLayers(nodes, edges) {
+    const preds = new Map();
+    const nodeById = new Map();
+    for (const n of nodes) {
+      preds.set(n.id, []);
+      nodeById.set(n.id, n);
+    }
+    for (const e of edges) {
+      if (!preds.has(e.to)) preds.set(e.to, []);
+      preds.get(e.to).push(e.from);
+    }
+    const memo = new Map();
+    function layerOf(id) {
+      if (memo.has(id)) return memo.get(id);
+      const ps = preds.get(id) || [];
+      if (ps.length === 0) {
+        memo.set(id, 0);
+        return 0;
+      }
+      let m = 0;
+      for (const p of ps) {
+        if (!nodeById.has(p)) continue;
+        m = Math.max(m, layerOf(p) + 1);
+      }
+      memo.set(id, m);
+      return m;
+    }
+    for (const n of nodes) layerOf(n.id);
+    const byLayer = new Map();
+    let maxL = 0;
+    for (const n of nodes) {
+      const L = memo.get(n.id) ?? 0;
+      maxL = Math.max(maxL, L);
+      if (!byLayer.has(L)) byLayer.set(L, []);
+      byLayer.get(L).push(n);
+    }
+    for (const [, arr] of byLayer) arr.sort((a, b) => a.id.localeCompare(b.id));
+    return { byLayer, maxLayer: maxL };
+  }
+
+  /** Pixel bounds for one tile in slot (col,row); same for idle and active. */
+  function tileRect(col, row) {
+    const x = OFFX + col * SLOT + GUTTER / 2;
+    const y = OFFY + row * SLOT + GUTTER / 2;
+    return {
+      col,
+      row,
+      x,
+      y,
+      w: TILE,
+      h: TILE,
+      cx: x + TILE / 2,
+      cy: y + TILE / 2,
+      left: x,
+      right: x + TILE,
+      top: y,
+      bottom: y + TILE,
+    };
+  }
+
+  function drawSubstrateAndGrid(gridCols, gridRows) {
+    const gw = gridCols * SLOT;
+    const gh = gridRows * SLOT;
+    let g = `<rect class="grid-substrate" x="${OFFX - 4}" y="${OFFY - 4}" width="${gw + 8}" height="${gh + 8}" rx="6"/>`;
+    g += '<g class="grid">';
+    for (let c = 0; c <= gridCols; c++) {
+      const x = OFFX + c * SLOT;
+      g += `<line x1="${x}" y1="${OFFY}" x2="${x}" y2="${OFFY + gridRows * SLOT}" stroke="var(--grid-line)" stroke-width="1.2"/>`;
+    }
+    for (let r = 0; r <= gridRows; r++) {
+      const y = OFFY + r * SLOT;
+      g += `<line x1="${OFFX}" y1="${y}" x2="${OFFX + gridCols * SLOT}" y2="${y}" stroke="var(--grid-line)" stroke-width="1.2"/>`;
+    }
+    g += "</g>";
+    return g;
+  }
+
+  function drawAllIdleTiles(gridCols, gridRows) {
+    let s = "";
+    for (let row = 0; row < gridRows; row++) {
+      for (let col = 0; col < gridCols; col++) {
+        const r = tileRect(col, row);
+        s += `<rect class="tile-idle" x="${r.x}" y="${r.y}" width="${r.w}" height="${r.h}" rx="3"/>`;
+      }
+    }
+    return s;
+  }
+
+  function escapeHtml(s) {
+    return String(s)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  /** Short labels for host stream endpoints (JSON still has full runtime type names). */
+  function shortHostTileLabel(n) {
+    if (n.role !== "host") return n.label || "";
+    const id = String(n.id || "");
+    const L = String(n.label || "").toLowerCase();
+    if (id === "src" || L.includes("streamsource")) return "In";
+    if (id === "snk" || L.includes("streamsink")) return "Out";
+    return n.label || "";
+  }
+
+  function shortHostTileDetail(n) {
+    if (n.role !== "host") return n.detail || "";
+    const d = String(n.detail || "").trim();
+    if (!d) return "";
+    if (/^flattened input/i.test(d)) {
+      const m = d.match(/(\d+)\s*doubles/i);
+      return m ? m[1] + " in" : "input";
+    }
+    if (/^flattened output/i.test(d)) {
+      const m = d.match(/(\d+)\s*doubles/i);
+      return m ? m[1] + " doubles out" : "output";
+    }
+    if (d === "host → graph" || d === "host→graph") return "";
+    if (d === "graph → host" || d === "graph→host") return "";
+    return d;
+  }
+
+  /** Word-wrap inside tile bounds (foreignObject + HTML). */
+  function tileLabelForeignObject(r, label, detail, role) {
+    const d = detail ? `<div class="tile-fo-detail">${escapeHtml(detail)}</div>` : "";
+    const wrapCls = "tile-fo-wrap" + (role === "kernel" ? " tile-fo-wrap--kernel" : "");
+    return `<foreignObject x="${r.x}" y="${r.y}" width="${r.w}" height="${r.h}">
+<div xmlns="http://www.w3.org/1999/xhtml" class="${wrapCls}">
+<div class="tile-fo-title">${escapeHtml(label)}</div>${d}
+</div>
+</foreignObject>`;
+  }
+
+  function roleClass(role) {
+    if (role === "host") return "tile-host";
+    return "tile-active";
+  }
+
+  function applyTransform() {
+    viewport.setAttribute("transform", `translate(${panX} ${panY}) scale(${zoom})`);
+  }
+
+  function clientToSvg(evt) {
+    const pt = svg.createSVGPoint();
+    pt.x = evt.clientX;
+    pt.y = evt.clientY;
+    return pt.matrixTransform(svg.getScreenCTM().inverse());
+  }
+
+  function fitToView() {
+    const z = Math.min(VIEW_W / worldW, VIEW_H / worldH, 1) * 0.9;
+    zoom = Math.max(0.15, z);
+    panX = (VIEW_W - worldW * zoom) / 2;
+    panY = (VIEW_H - worldH * zoom) / 2;
+    applyTransform();
+  }
+
+  function zoomOneToOne() {
+    zoom = 1;
+    panX = (VIEW_W - worldW) / 2;
+    panY = (VIEW_H - worldH) / 2;
+    applyTransform();
+  }
+
+  function resetPanCenter() {
+    panX = (VIEW_W - worldW * zoom) / 2;
+    panY = (VIEW_H - worldH * zoom) / 2;
+    applyTransform();
+  }
+
+  function onDiagramWheel(e) {
+    e.preventDefault();
+    e.stopPropagation();
+    const p = clientToSvg(e);
+    const wx = (p.x - panX) / zoom;
+    const wy = (p.y - panY) / zoom;
+    const oldZ = zoom;
+    const step = Math.min(Math.abs(e.deltaY) / 100, 2.5);
+    const multiplier = 1 + 0.035 * step;
+    const factor = e.deltaY > 0 ? 1 / multiplier : multiplier;
+    zoom = Math.min(8, Math.max(0.12, zoom * factor));
+    if (zoom === oldZ) return;
+    panX = p.x - wx * zoom;
+    panY = p.y - wy * zoom;
+    applyTransform();
+  }
+  diagramWrap.addEventListener("wheel", onDiagramWheel, { passive: false, capture: true });
+
+  svg.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    svg.setPointerCapture(e.pointerId);
+    drag = clientToSvg(e);
+  });
+
+  svg.addEventListener("pointermove", (e) => {
+    if (!drag) return;
+    const p = clientToSvg(e);
+    panX += p.x - drag.x;
+    panY += p.y - drag.y;
+    drag = p;
+    applyTransform();
+  });
+
+  function endDrag(e) {
+    if (drag) {
+      drag = null;
+      try {
+        svg.releasePointerCapture(e.pointerId);
+      } catch (_) {}
+    }
+  }
+  svg.addEventListener("pointerup", endDrag);
+  svg.addEventListener("pointercancel", endDrag);
+  svg.addEventListener("lostpointercapture", () => {
+    drag = null;
+  });
+
+  document.getElementById("btnFit").addEventListener("click", fitToView);
+  document.getElementById("btn100").addEventListener("click", zoomOneToOne);
+  document.getElementById("btnResetPan").addEventListener("click", resetPanCenter);
+
+  function renderFromSpec(spec) {
+    if (!spec || !Array.isArray(spec.nodes) || !Array.isArray(spec.edges)) {
+      statusEl.textContent = "Invalid JSON";
+      return;
+    }
+    const { byLayer, maxLayer } = computeLayers(spec.nodes, spec.edges);
+    const nStages = maxLayer + 1;
+    const colsUsed = (nStages - 1) * COL_STEP + 1;
+    const maxNodesInLayer = Math.max(
+      1,
+      ...Array.from(byLayer.values(), (arr) => arr.length)
+    );
+    const rowsUsed = (maxNodesInLayer - 1) * ROW_STEP + 1;
+    const gridCols = Math.min(96, Math.max(GRID_COLS, colsUsed + 4));
+    const gridRows = Math.min(48, Math.max(GRID_ROWS, rowsUsed + 4));
+    const startCol = Math.max(0, Math.floor((gridCols - colsUsed) / 2));
+    const baseRow = Math.max(0, Math.floor(gridRows / 2) - 1);
+
+    const pos = new Map();
+    for (let L = 0; L <= maxLayer; L++) {
+      const rowNodes = byLayer.get(L) || [];
+      rowNodes.forEach((n, idx) => {
+        const col = startCol + L * COL_STEP;
+        const row = baseRow + idx * ROW_STEP;
+        const r = tileRect(col, row);
+        pos.set(n.id, r);
+      });
+    }
+
+    worldW = OFFX + gridCols * SLOT + 48;
+    worldH = OFFY + gridRows * SLOT + FOOTER_PAD;
+
+    let inner = "";
+    inner += drawSubstrateAndGrid(gridCols, gridRows);
+    inner += drawAllIdleTiles(gridCols, gridRows);
+
+    inner += '<g class="queue-channels">';
+    for (const e of spec.edges) {
+      const a = pos.get(e.from);
+      const b = pos.get(e.to);
+      if (!a || !b || a.row !== b.row) continue;
+      if (b.col <= a.col) continue;
+      const dCol = b.col - a.col;
+      if (dCol !== COL_STEP) continue;
+      const xChan = a.right;
+      const yChan = a.top;
+      inner += `<rect class="queue-channel" x="${xChan}" y="${yChan}" width="${GUTTER}" height="${TILE}" rx="2"/>`;
+    }
+    inner += "</g>";
+
+    inner += '<g class="streams">';
+    for (const e of spec.edges) {
+      const a = pos.get(e.from);
+      const b = pos.get(e.to);
+      if (!a || !b) continue;
+      const x1 = a.right + 2;
+      const y1 = a.cy;
+      const x2 = b.left - 2;
+      const y2 = b.cy;
+      const mid = (x1 + x2) / 2;
+      inner += `<path class="stream-path" d="M ${x1} ${y1} L ${x2} ${y2}"/>`;
+      const full = e.label || "";
+      const brief = shortStreamLabel(full);
+      inner += `<text class="stream-label" x="${mid}" y="${y1 - 6}" text-anchor="middle">`;
+      inner += `${escapeXml(brief)}</text>`;
+    }
+    inner += "</g>";
+
+    for (const n of spec.nodes) {
+      const r = pos.get(n.id);
+      if (!r) continue;
+      const cls = roleClass(n.role);
+      inner += `<rect class="${cls}" x="${r.x}" y="${r.y}" width="${r.w}" height="${r.h}" rx="4"/>`;
+      const hostLabel = (n.role === "host" ? shortHostTileLabel(n) : n.label) || "";
+      const hostDetail = n.role === "host" ? shortHostTileDetail(n) : n.detail || "";
+      inner += tileLabelForeignObject(r, hostLabel, hostDetail, n.role);
+    }
+
+    viewport.innerHTML = inner;
+    fitToView();
+    const nk = spec.nodes.filter((n) => n.role === "kernel").length;
+    const d = spec.dims || {};
+    const parts = [spec.nodes.length + " nodes", nk + " kernels"];
+    if (d.n_in != null && d.n_out != null) parts.push(d.n_in + "→" + d.n_out);
+    if (spec.mode) parts.push(spec.mode);
+    statusEl.textContent = parts.join(" · ");
+  }
+
+  function currentPreset() {
+    const v = document.querySelector('input[name="src"]:checked').value;
+    if (v === "preset-fused") return PRESET_FUSED;
+    if (v === "preset-split") return PRESET_SPLIT;
+    return null;
+  }
+
+  function syncFileInput() {
+    const v = document.querySelector('input[name="src"]:checked').value;
+    jsonFile.disabled = v !== "file";
+  }
+
+  document.querySelectorAll('input[name="src"]').forEach((el) => {
+    el.addEventListener("change", () => {
+      syncFileInput();
+      if (el.value !== "file") renderFromSpec(currentPreset());
+    });
+  });
+
+  jsonFile.addEventListener("change", () => {
+    const f = jsonFile.files && jsonFile.files[0];
+    if (!f) return;
+    const fileRadio = document.querySelector('input[name="src"][value="file"]');
+    if (fileRadio && !fileRadio.checked) {
+      fileRadio.checked = true;
+      syncFileInput();
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const spec = JSON.parse(reader.result);
+        renderFromSpec(spec);
+        statusEl.textContent = f.name + " · " + statusEl.textContent;
+      } catch (err) {
+        statusEl.textContent = "JSON parse error: " + err.message;
+      }
+    };
+    reader.readAsText(f);
+  });
+
+  syncFileInput();
+  renderFromSpec(PRESET_FUSED);
+})();
+  </script>
+</body>
+</html>
