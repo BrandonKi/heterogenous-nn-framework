@@ -59,7 +59,18 @@ if(OpenMP_CXX_FOUND)
   target_link_libraries(ml_nn PUBLIC ${_ML_PROJ_OPENMP_LIB})
 endif()
 
-add_subdirectory(pybind11)
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/pybind11/CMakeLists.txt")
+  add_subdirectory(pybind11)
+elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../pybind11/CMakeLists.txt")
+  add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../pybind11" "${CMAKE_BINARY_DIR}/pybind11-build")
+else()
+  include(FetchContent)
+  FetchContent_Declare(
+    pybind11
+    GIT_REPOSITORY https://github.com/pybind/pybind11.git
+    GIT_TAG v2.13.6)
+  FetchContent_MakeAvailable(pybind11)
+endif()
 
 pybind11_add_module(nn interface/nn.cpp)
 execute_process(
