@@ -54,7 +54,7 @@ You can use the same `tutorial_mnist.mlp2` file produced by Python, C++, or C in
 
 This path does not train. It loads a pre-made `.mlp2` (from sections 3–5 above).
 
-It exports a standalone C++ program, compiles it, and runs one test image through the simulator.
+It exports a C++ program, compiles it, and runs one test image through the simulator.
 
 Additionaly it generates a graph JSON that can be viewed in the browser visualizer.
 
@@ -94,6 +94,6 @@ bash scripts/e2e_npu_mnist.sh --model tutorial_mnist.mlp2 --image-index 0
 
 The export in section 6.1 produces `ml_proj.npu_graph` JSON that describes the tiles and connections of the AMD AI Engine (NPU) (kernels and FIFO edges).
 
-1. Open the page in a browser (`python3 -m http.server` and open `/examples/npu_graph_viz.html`).
+1. From the repo root, run `python3 scripts/serve_npu_graph_viz.py`
 2. At the top of the page, select the JSON source. The Fused and Split options are just small examples, they are not the MNIST export.
-3. Use the file input and pick your exported file, e.g. `build/npu_mnist_graph.json`.
+3. Use the file input and pick the exported file, e.g. `build/npu_mnist_graph.json`.
