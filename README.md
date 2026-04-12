@@ -1,11 +1,10 @@
 # MNIST examples: build and run
 
-MNIST training and inference using **Python**, **C++**, **C**.
+MNIST training and inference using Python, C++, and C.
 Trained models can be shared between any of the languages.
 
 Also, includes inference using a trained model on an open-source AMD AI Engine-style simulator. (NPU)
 
----
 
 ## 1. Build
 
@@ -33,8 +32,6 @@ Inference using the model file:
 ./run_python.sh --model tutorial_mnist.mlp2
 ```
 
----
-
 ## 4. C++ (mnist_cpp)
 
 ```bash
@@ -42,8 +39,6 @@ Inference using the model file:
 # ./run_cpp.sh --epochs 1 --save tutorial_mnist.mlp2 
 ./run_cpp.sh --model tutorial_mnist.mlp2
 ```
-
----
 
 ## 5. C (mnist_c)
 
@@ -54,8 +49,6 @@ Inference using the model file:
 ```
 
 You can use the same `tutorial_mnist.mlp2` file produced by Python, C++, or C in the next section.
-
----
 
 ## 6. AMD AI Engine (NPU) inference on the simulator
 
@@ -96,8 +89,6 @@ End-to-end simulation example (after `build.sh`):
 ```bash
 bash scripts/e2e_npu_mnist.sh --model tutorial_mnist.mlp2 --image-index 0
 ```
-
----
 
 ## 7. Graph visualizer (examples/npu_graph_viz.html)
 
